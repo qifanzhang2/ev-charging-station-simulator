@@ -1,94 +1,124 @@
-# EV Charging Station Manager
+# EV Charging Station Simulator
 
-A Python model of an EV charging station that allocates limited grid power across vehicles, tracks charging over time, and bills customers using time-of-use rates, a fast-charging premium, and idle fees.
+An event-driven simulator for EV charging stations with limited grid capacity. It replays real charging sessions from Caltech's public [ACN-Data](https://ev.caltech.edu/dataset) and compares how different power-allocation strategies serve drivers.
 
-## Features
+Using it, I reproduced the single-phase benchmark from Caltech's [ACN-Sim paper](https://arxiv.org/abs/2012.02809) within about one percentage point, then showed that the paper's energy-based metric hides a large difference between two scheduling algorithms, traced the cause, and fixed it.
 
-- **Weighted load balancing**: when total demand exceeds grid capacity, power is split in proportion to each vehicle's demand multiplied by its tier weight, so VIP users charge faster without starving regular users.
-- **Time-of-use billing**: charging cost is split exactly at peak/off-peak boundaries (06:00 and 22:00), including intervals that span midnight or multiple days.
-- **Fast-charging premium**: sessions on `FAST` ports are billed at 1.5× the time-of-use rate.
-- **VIP discount**: VIP users receive 20% off their energy cost.
-- **Exact completion tracking**: if a vehicle fills up partway through a time step, the exact completion time is computed, so idle fees start at the right moment.
-- **Idle fees**: vehicles that stay plugged in after charging are billed per minute after a 15-minute grace period.
-- **Event-safe updates**: every event (plug-in, unplug, grid capacity change) validates its inputs, settles charging up to that moment, changes the system state, and then reallocates power.
+![Capacity sweep](figures/capacity_sweep.png)
+
+## Key Results
+
+Setup: 2,315 real sessions from the Caltech ACN garage, September 2018, 54 Level-2 chargers. Grid capacity was swept from 10 to 100 kW in 5 kW steps for each policy. One full month replays in about 0.25 s.
+
+**1. Reproduction of ACN-Sim (left plot).** Energy delivered vs. grid capacity matches the paper's single-phase results: EDF and LLF nearly coincide and beat proportional sharing by up to about 6 percentage points around 45 to 50 kW.
+
+| Capacity | EDF / LLF (this simulator) | EDF / LLF (paper, read from figure) | Proportional (this simulator) | Round Robin (paper, read from figure) |
+|---|---|---|---|---|
+| 20 kW | 59.1 / 59.4 % | ~59 % | 55.0 % | ~55 % |
+| 40 kW | 89.9 / 90.3 % | ~90 % | 84.8 % | ~85 % |
+| 60 kW | 99.7 / 100.0 % | ~100 % | 96.8 % | ~96 % |
+
+Paper values were read by eye from Fig. 6 (left) and are approximate.
+
+**2. The energy metric hides a large gap between EDF and LLF (right plot).** EDF and LLF deliver almost the same total energy, but they serve very different numbers of drivers in full:
+
+| Capacity | EDF | LLF | LLF-Feasible | Proportional |
+|---|---|---|---|---|
+| 20 kW | 45.7 % | 29.7 % | **51.5 %** | 29.2 % |
+| 30 kW | 65.0 % | 45.7 % | **66.2 %** | 44.2 % |
+| 40 kW | 81.0 % | 64.4 % | **82.3 %** | 62.0 % |
+
+*Percentage of drivers who received their full energy demand before leaving.*
+
+**3. Cause and fix.** Least-laxity-first serves the most urgent vehicle first, including vehicles that can no longer finish even at full power (negative laxity). Under scarce power, this spreads energy across many vehicles that end up just short. A feasibility-first variant, which serves vehicles that can still finish before those that cannot, raises the share of fully served drivers by about 20 percentage points at 20 to 40 kW and slightly outperforms EDF, at a cost of roughly 1 to 2.5 percentage points of total energy delivered.
 
 ## Design
 
-| Class | Responsibility |
-|---|---|
-| `Port` | A charger with a type (`FAST` 50 kW, `STANDARD` 7.2 kW), its current power, and state |
-| `Vehicle` | Battery capacity, current charge, max accepted power, user tier, and running energy/cost totals |
-| `Billing_Engine` | All pricing rules: time-of-use rates, interval cost, fast-charging premium, VIP discount, and idle fees |
-| `ChargingStationManager` | Owns ports and vehicles, handles events, advances time, and allocates power |
+```
+ev_sim/
+├── models.py       Port, Vehicle
+├── billing.py      Billing_Engine: time-of-use rates, fast-charge premium, VIP discount, idle fees
+├── policies.py     Allocation strategies (Strategy + Template Method patterns)
+├── manager.py      ChargingStationManager: events, time advance, power allocation
+├── simulator.py    ChargingSession, Simulator: event queue and main loop
+├── results.py      SessionResult: per-session outcome
+└── data_loader.py  Converts ACN-Data records into ChargingSession objects
+scripts/
+├── download_acn.py    Downloads sessions from the ACN-Data API
+├── run_experiment.py  Capacity sweep for every policy, writes results/*.csv
+└── plot_results.py    Plots results to figures/
+tests/
+```
 
-`rebalance_load()` only decides **how much power each port gets**. `tick()` only computes **what happened over time** (energy delivered, cost, completion). Pricing lives entirely in `Billing_Engine`, layered so that `calculate_interval_cost()` handles time-of-use rates and `calculate_charging_cost()` adds the fast-charging premium on top. Keeping these separate makes each piece easy to test and change.
+**Allocation policies** share one interface, `allocate(requests, capacity_kw, now) -> {port_id: kW}`. A policy only computes; the manager applies the result to ports.
+
+| Policy | Rule |
+|---|---|
+| `ProportionalSharePolicy` | Split power in proportion to each vehicle's maximum rate |
+| `WeightedProportionalPolicy` | Same, with weights per user tier (for example VIP = 2) |
+| `EDFPolicy` | Earliest departure first, each served at full rate until power runs out |
+| `LLFPolicy` | Least laxity first; laxity = time until departure minus time needed at full rate |
+| `FeasibleFirstLLFPolicy` | LLF, but vehicles that can still finish are served before those that cannot |
+
+EDF and LLF share a `PriorityGreedyPolicy` base class that implements the greedy fill; subclasses only define `priority()`. The feasibility-first variant overrides four lines of LLF.
 
 ## Key Design Decisions
 
-**1. Weighted allocation instead of strict priority.**
-My first version served VIP vehicles first and gave regular vehicles only the leftover power. Under heavy VIP demand, regular vehicles received zero power indefinitely (starvation). I replaced it with weighted proportional sharing: each vehicle's share is `demand × weight / Σ(demand × weight)`. Strict priority is still available as a limiting case by giving VIP a very large weight, and passing empty weights gives every tier an equal share.
+**Completion is an internal event.** Plug-ins and departures come from the data, but the moment a vehicle meets its demand is computed by the manager. The simulator advances to whichever comes first, so freed power is reallocated immediately. Without this, power from finished vehicles would sit idle until the next arrival or departure. In a two-car test, that bug would have delivered 50 kWh instead of the correct 90 kWh.
 
-**2. Use real demand to decide *whether* to throttle, weighted demand to decide *how*.**
-Grid capacity is a physical limit in kW, so the "is there enough power?" check compares it to the unweighted sum of demand. Weights only matter once power is actually scarce. Using weighted demand for the check would throttle vehicles even when the grid could serve everyone.
+**Settle before changing state.** Every event follows the same order: validate inputs, advance time with the old power allocation, change state, then reallocate. Otherwise a new arrival would retroactively apply the new, lower power to earlier charging.
 
-**3. Left-closed rate intervals.**
-Off-peak is `[22:00, 06:00)` and peak is `[06:00, 22:00)`. An earlier version treated 06:00 itself as off-peak. Because billing splits intervals at 06:00, the following segment started exactly at 06:00, and the entire 06:00–22:00 period was billed at the off-peak rate. A test caught this: a full day of charging was billed at roughly half the correct amount.
+**Weighted allocation instead of strict priority.** An early version served VIPs first and gave regular users only the leftovers, which starved them under heavy VIP demand. Weighted proportional sharing avoids that, and strict priority remains available as a limiting case.
 
-**4. Settle before changing state.**
-Power allocated by `rebalance_load()` stays constant until the next event. So each event function follows the same order: validate inputs → `tick()` to the event time using the *old* power → change state → `rebalance_load()`. Without this, plugging in a second vehicle would retroactively apply the new, lower power to the first vehicle's earlier charging. Validating first also means a failed event leaves the station unchanged.
+**Validate at the boundary.** The data loader skips and counts records with missing departure times, non-positive energy, or departures not after arrivals. The core model raises on invalid input instead of guessing. Clean data never reaches the manager's error paths, and bugs surface immediately.
 
-## Usage
+**Time handling.** ACN-Data stores times in GMT. The loader converts them to seconds since local midnight in Los Angeles, so time-of-use pricing lines up with real clock hours.
 
-```python
-from EV_ChargingStation_Simulation_System import ChargingStationManager
+## Modeling Assumptions
 
-m = ChargingStationManager(total_grid_capacity_kw=100)
-m.add_port("P1", "FAST")
-m.tick(0)
+- **Demand.** Most sessions lack driver-entered requests, so each session's real `kWhDelivered` is used as its demand.
+- **Charger limit.** All 54 chargers are modeled at 32 A × 208 V ≈ 6.656 kW, matching the Caltech garage's Level-2 EVSEs.
+- **Single-phase.** Grid capacity is a single aggregate kW limit, so results are compared with the paper's single-phase model.
+- **Ideal batteries and chargers.** Vehicles accept full power until done, and charging rates are continuous rather than discrete pilot levels. ACN-Sim's Fig. 6 experiment makes the same assumptions.
+- **Event-driven timing.** The paper uses 5-minute time steps; this simulator computes exact completion times, which accounts for small numeric differences.
 
-m.plug_in(0, "P1", "V1", battery_cap_kwh=60, current_kwh=0, max_rate_kw=50, user_tier="REGULAR")
-print(m.tick(7200))
-# ['CHARGING_COMPLETE:V1', 'STATE_CHANGE:P1=WAITING']
+With unlimited capacity, 99.96 % of energy is delivered but only about 97.3 % of drivers are marked fully served: some sessions fall short by a tiny amount, likely because real chargers delivered slightly above 6.656 kW.
 
-print(m.unplug(9000, "P1"))
-# VEHICLE:V1|ENERGY:60.00|COST:27.00|IDLE_FEE:31.50
+## Reproducing the Results
+
+```bash
+pip install pytest matplotlib requests
 ```
 
-Timestamps are absolute seconds from the start of the simulation. In this example the vehicle charges off-peak at a fast port (60 kWh × $0.30 × 1.5 = $27.00), finishes at t = 4320 s, and is unplugged 63 minutes after the grace period ends (63 × $0.50 = $31.50).
+1. Register at [ev.caltech.edu](https://ev.caltech.edu/register) for an ACN-Data API token. Put it in a local file that is listed in `.gitignore`, as described in `scripts/download_acn.py`. Never commit the token.
+2. Download September 2018 Caltech sessions to `data/` (about 2,300 sessions, 93 API pages):
+   ```bash
+   python -m scripts.download_acn
+   ```
+3. Run the capacity sweep (about 20 seconds) and plot:
+   ```bash
+   python -m scripts.run_experiment
+   python -m scripts.plot_results
+   ```
 
-The bill format is `VEHICLE:<id>|ENERGY:<kWh>|COST:<USD>|IDLE_FEE:<USD>`.
+Results are written to `results/acn_caltech_201809.csv` and the figure to `figures/capacity_sweep.png`. Run commands from the project root with `python -m` so that the `ev_sim` package is importable.
 
 ## Tests
 
 ```bash
-pip install pytest
-pytest test_charging_station.py
+pytest
 ```
 
-The suite (27 tests) covers:
+The 67 tests cover charging and billing (rate boundaries at 06:00 and 22:00, idle fees, VIP and fast-charge pricing), event ordering (settling before plug-ins and grid changes, no double billing), each allocation policy in isolation, simulator behavior (power released on completion, unplug before plug-in on the same port), and the data loader (GMT-to-local conversion and skipping invalid records, using small temporary files instead of the real dataset).
 
-- Charging to full without overcharging, and exact completion time
-- Weighted allocation when the grid is short, full power when it is sufficient, and equal shares with empty weights
-- Grid capacity dropping to zero
-- Rate boundaries at exactly 06:00 and 22:00, and billing across 22:00 and across a full day
-- Fast-charging premium, and VIP discount combined with time-of-use rates
-- Idle fees inside, exactly at, and beyond the grace period, including completion at `t = 0`
-- Unplugging without a prior tick, and no double billing when `tick()` and `unplug()` happen at the same time
-- Settling charging before a plug-in or grid change alters power allocation
-- A failed plug-in leaving the station unchanged
+## Limitations and Next Steps
 
-Expected costs in the tests are computed from the `Billing_Engine` constants, so the tests stay valid if prices change.
+- No three-phase network model, so the paper's three-phase results are not reproduced.
+- One site and one month of data.
+- Demand is approximated by delivered energy, which may understate demand for sessions interrupted by departure.
+- Possible extensions: an offline-optimal upper bound via linear programming, the effect of inaccurate driver-reported departure times, and minimum charging rates with redistribution.
 
-## Limitations
+## References
 
-- Prices are illustrative retail rates, not real tariffs.
-- Power is assumed constant between events, so a vehicle that fills up mid-interval does not release its power to others until the next event.
-- There is no minimum charging power; a vehicle may be assigned a very small amount of power under heavy load.
-- Fully charged vehicles share the `WAITING` state with vehicles that are waiting for power.
-
-## Roadmap
-
-- [ ] Event-driven simulator that reads a day of events from CSV and treats vehicle completion as an internal event
-- [ ] Compare allocation policies (strict priority, weighted, equal share) on waiting time, completion rate, and revenue
-- [ ] Minimum charging power with iterative redistribution
-- [ ] Separate `IDLE` state for fully charged vehicles that are still plugged in
+- ACN-Data: Analysis and Applications of an Open EV Charging Dataset. [ev.caltech.edu/dataset](https://ev.caltech.edu/dataset)
+- ACN-Sim: An Open-Source Simulator for Data-Driven Electric Vehicle Charging Research. [arXiv:2012.02809](https://arxiv.org/abs/2012.02809)
