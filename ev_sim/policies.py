@@ -61,3 +61,11 @@ class LLFPolicy(PriorityGreedyPolicy):
             raise ValueError("power cannot be zero to calculate LLF")
         laxity = (departure_time - now) - vehicle.remaining_demand_kwh() /max_kw * 3600
         return laxity
+
+class FeasibleFirstLLFPolicy(LLFPolicy):
+    def priority(self,vehicle,max_kw,now = None):
+        laxity = super().priority(vehicle, max_kw, now)
+        if laxity <0:
+            return (1,laxity)
+        return (0,laxity)
+        

@@ -2,7 +2,7 @@ import requests
 import os
 import time
 import json
-from secretes_local import token
+from scripts.secrets_local import token
 all_sessions = []
 prefix = "https://ev.caltech.edu/api/v1/"
 response = requests.get("https://ev.caltech.edu/api/v1/sessions/caltech",params= {"where": 'connectionTime>="Sat, 1 Sep 2018 07:00:00 GMT" and connectionTime<"Mon, 1 Oct 2018 07:00:00 GMT"'},auth = (token,""))
