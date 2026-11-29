@@ -22,37 +22,52 @@ def run_one_experiment(capacity, port_ids, policy, sessions):
     return (energy_satisfied_rate,time_sensitive_satisfied_ratio)
     
     
-        
 if __name__ == "__main__":
     start_entire_experiment = time.perf_counter()
+
+    MONTHS = [
+        (2018, 9), (2018, 10), (2018, 11), (2018, 12),
+        (2019, 1), (2019, 2), (2019, 3), (2019, 4), (2019, 5), (2019, 6),
+        (2019, 7), (2019, 8), (2019, 9), (2019, 10),
+    ]
+    capacity_list = range(10, 101, 5)
+    policy_list = {
+        "EDF": EDFPolicy(),
+        "LLF": LLFPolicy(),
+        "LLF-Feasible": FeasibleFirstLLFPolicy(),
+        "Proportional": ProportionalSharePolicy(),
+    }
+    output_path = "results/acn_caltech_monthly.csv"
+
     final_result_list = []
-    file_path =  "data/caltech201809.json"
-    data,_ = load_acn_sessions(file_path)
-    capacity_list = range(10,101,5)
-    policy_list = {"EDF": EDFPolicy(), "LLF": LLFPolicy(), "Proportional":ProportionalSharePolicy(),"LLF-Feasible":FeasibleFirstLLFPolicy()}
-    port_ids = set()
-    simulation_times =[]
-    for session in data:
-        port_ids.add(session.port_id)
-    for policy_name, policy in policy_list.items():
-        for capacity in capacity_list:
-            start_single_sim = time.perf_counter()
-            energy_satisfied_rate, user_satisfied_ratio = run_one_experiment(capacity=capacity,port_ids=port_ids,policy = policy,sessions = data)
-            elapsed_single_sim = time.perf_counter()-start_single_sim
-            simulation_times.append(elapsed_single_sim)
-            final_result_list.append((capacity, policy_name, energy_satisfied_rate,user_satisfied_ratio))
-    avg_elapsed_time_single_sim = sum(simulation_times)/len(simulation_times)
-    print(f"{'Capacity':<8} {'Policy':<14} {'Energy%':<9} {'User%':<9}")
-    for capacity,policy,energy,user in final_result_list:
-        print(f"{capacity:<8} {policy:<14} {energy:<9.1f} {user:<9.1f}")
+    simulation_times = []
+
+    for year, month in MONTHS:
+        month_label = f"{year}-{month:02d}"
+        file_path = f"data/caltech_{year}{month:02d}.json"
+        data, skipped = load_acn_sessions(file_path, year, month)
+        port_ids = {session.port_id for session in data}
+
+        for policy_name, policy in policy_list.items():
+            for capacity in capacity_list:
+                start_single_sim = time.perf_counter()
+                energy_satisfied_rate, user_satisfied_ratio = run_one_experiment(
+                    capacity=capacity, port_ids=port_ids, policy=policy, sessions=data)
+                simulation_times.append(time.perf_counter() - start_single_sim)
+                final_result_list.append(
+                    (month_label, capacity, policy_name, energy_satisfied_rate, user_satisfied_ratio))
+
+        print(f"{month_label}: {len(data)} sessions, {len(port_ids)} ports, "
+              f"skipped {sum(skipped.values())}")
+
     os.makedirs("results", exist_ok=True)
-    with open("results/acn_caltech_201809.csv", "w", newline="") as f:
+    with open(output_path, "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["capacity_kw", "policy", "energy_delivered_pct", "drivers_satisfied_pct"])
+        writer.writerow(["month", "capacity_kw", "policy", "energy_delivered_pct", "drivers_satisfied_pct"])
         writer.writerows(final_result_list)
-        print(f'Output file successfully written')
-    elasped_entire_experiment = time.perf_counter()-start_entire_experiment
-    print(f"Time for one sim: {avg_elapsed_time_single_sim:.2f}")
-    print(f"Time for the entire experiment: {elasped_entire_experiment:.2f}")
-    
-    
+    print(f"Wrote {len(final_result_list)} rows to {output_path}")
+
+    avg_elapsed_time_single_sim = sum(simulation_times) / len(simulation_times)
+    elapsed_entire_experiment = time.perf_counter() - start_entire_experiment
+    print(f"Average time per simulation: {avg_elapsed_time_single_sim:.2f} s")
+    print(f"Time for the entire experiment: {elapsed_entire_experiment:.2f} s")
