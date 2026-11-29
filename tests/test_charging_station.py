@@ -430,3 +430,43 @@ def test_next_completion_is_inf_when_nothing_charging():
     m = make_station(100, n_ports=1)
     m.plug_in(0, "P1", "V1", 100, 0, 50, "REGULAR", energy_requested_kwh=0)  # already satisfied -> IDLING
     assert m.next_completion_time() == float("inf")
+
+
+# ---------- feasibility-first LLF ----------
+
+from ev_sim.policies import FeasibleFirstLLFPolicy
+
+
+def test_feasible_first_llf_skips_infeasible_vehicle():
+    # A: leaves in 1 h but needs 100 kWh at 50 kW (2 h) -> laxity -1 h, infeasible
+    # B: leaves in 3 h, needs 50 kWh (1 h) -> laxity +2 h, feasible
+    a = make_vehicle("A", departure=HOUR, request=100)
+    b = make_vehicle("B", departure=3 * HOUR, request=50)
+    requests = [("P1", a, 50), ("P2", b, 50)]
+    assert LLFPolicy().allocate(requests, 50, now=0) == {"P1": 50}               # original LLF picks A
+    assert FeasibleFirstLLFPolicy().allocate(requests, 50, now=0) == {"P2": 50}  # variant picks B
+
+
+def test_feasible_first_llf_matches_llf_when_all_feasible():
+    a = make_vehicle("A", departure=2 * HOUR, request=10)   # laxity 1.8 h
+    b = make_vehicle("B", departure=3 * HOUR, request=100)  # laxity 1.0 h
+    requests = [("P1", a, 50), ("P2", b, 50)]
+    assert FeasibleFirstLLFPolicy().allocate(requests, 50, now=0) == \
+        LLFPolicy().allocate(requests, 50, now=0)
+
+
+def test_feasible_first_llf_still_gives_leftover_power_to_infeasible():
+    a = make_vehicle("A", departure=HOUR, request=100)       # infeasible
+    b = make_vehicle("B", departure=3 * HOUR, request=50)    # feasible
+    requests = [("P1", a, 50), ("P2", b, 50)]
+    result = FeasibleFirstLLFPolicy().allocate(requests, 80, now=0)
+    assert result["P2"] == pytest.approx(50)   # feasible vehicle served in full
+    assert result["P1"] == pytest.approx(30)   # infeasible one gets what is left
+
+
+def test_feasible_first_llf_orders_infeasible_vehicles_by_laxity():
+    # make_vehicle uses a 100 kWh battery, so vary departure instead of demand
+    a = make_vehicle("A", departure=HOUR, request=100)         # 1 h - 2 h = -1 h
+    b = make_vehicle("B", departure=HOUR / 2, request=100)     # 0.5 h - 2 h = -1.5 h
+    requests = [("P1", a, 50), ("P2", b, 50)]
+    assert FeasibleFirstLLFPolicy().allocate(requests, 50, now=0) == {"P2": 50}
