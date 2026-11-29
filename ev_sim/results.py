@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+SATISFIED_FRACTION = 0.99
 @dataclass
 class SessionResult:
     vehicle_id: str
@@ -6,5 +7,5 @@ class SessionResult:
     delivered_kwh: float
     @property
     def satisfied(self):
-        return self.requested_kwh - self.delivered_kwh < 1e-6
+        return self.delivered_kwh >= SATISFIED_FRACTION * self.requested_kwh - 1e-6
     
