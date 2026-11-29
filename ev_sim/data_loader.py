@@ -46,6 +46,7 @@ def dissect_one_record(session,start):
                                             departure_time=departure_time,
                                             energy_requested_kwh=energy_requested_kwh)
     return new_charging_session
+
 if __name__ == "__main__":
     file_path = "data/caltech201809.json"
     all_sessions,skipped = load_acn_sessions(file_path)

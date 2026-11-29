@@ -1,6 +1,6 @@
 from ev_sim.data_loader import load_acn_sessions
 from ev_sim.manager import ChargingStationManager
-from ev_sim.policies import EDFPolicy
+from ev_sim.policies import EDFPolicy,LLFPolicy,ProportionalSharePolicy
 from ev_sim.simulator import Simulator
 def add_ports_to_manager(total_capacity_grid,policy,port_ids):
     manager = ChargingStationManager(total_capacity_grid,policy = policy)
@@ -8,29 +8,40 @@ def add_ports_to_manager(total_capacity_grid,policy,port_ids):
         manager.add_port(port_id,"STANDARD")
     return manager
 
-
-if __name__ == "__main__":
-    file_path =  "data/caltech201809.json"
-    data,_ = load_acn_sessions(file_path)
-    total_capacity_grid = 10000
-    policy = EDFPolicy()
-    port_ids = set()
-    for session in data:
-        port_ids.add(session.port_id)
-    manager = add_ports_to_manager(total_capacity_grid=total_capacity_grid,policy=policy,port_ids=port_ids)
-    sim = Simulator(manager, data)
+def run_one_experiment(capacity, port_ids, policy, sessions):
+    manager = add_ports_to_manager(total_capacity_grid=capacity,policy= policy, port_ids = port_ids)
+    sim = Simulator(manager, sessions)
     records = sim.run()
     total_delivered_kWh = sum(record.delivered_kwh for record in records)
     total_requested_kWh = sum(record.requested_kwh for record in records)
-    energy_satisfied_rate = total_delivered_kWh/total_requested_kWh
-    print(f'{len(port_ids)}')
-    print(len(records))
-    print(energy_satisfied_rate * 100)
-    time_sensitive_satisfied_ratio = sum(1 for record in records if record.satisfied)/len(records)
-    print(f"ratio of users who were satisfied: {time_sensitive_satisfied_ratio}")
-
-
+    energy_satisfied_rate = (total_delivered_kWh/total_requested_kWh) * 100
+    time_sensitive_satisfied_ratio = sum(1 for record in records if record.satisfied)/len(records) * 100
+    return (energy_satisfied_rate,time_sensitive_satisfied_ratio)
     
-
-
+    
+        
+    
+    
+        
+    
+    
+if __name__ == "__main__":
+    final_result_list = []
+    file_path =  "data/caltech201809.json"
+    data,_ = load_acn_sessions(file_path)
+    capacity_list = range(10,101,5)
+    policy_list = {"EDF": EDFPolicy(), "LLF": LLFPolicy(), "Proportional":ProportionalSharePolicy()}
+    port_ids = set()
+    for session in data:
+        port_ids.add(session.port_id)
+    for policy_name, policy in policy_list.items():
+        for capacity in capacity_list:
+            energy_satisfied_rate, user_satisfied_ratio = run_one_experiment(capacity=capacity,port_ids=port_ids,policy = policy,sessions = data)
+            final_result_list.append((capacity, policy_name, energy_satisfied_rate,user_satisfied_ratio))
+    print(f"{'Capacity':>8} {'Policy':>14} {'Energy%':>9} {'User%':>9}")
+    for capacity,policy,energy,user in final_result_list:
+        print(f"{capacity:<8} {policy:<14} {energy:<9.1f} {user:<9.1f}")
+    
+        
+    
     
