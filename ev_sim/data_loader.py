@@ -3,12 +3,12 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from ev_sim.simulator import ChargingSession
-def load_acn_sessions(path):
+def load_acn_sessions(path,year=2018,month= 9):
     all_sessions = []
     with open(path,"r") as f:
         data = json.load(f)
     LA = ZoneInfo(data[0]["timezone"])
-    start = datetime(2018,9,1,tzinfo = LA)
+    start = datetime(year,month,1,tzinfo = LA)
     skipped = {"absence of disconnectTime": 0,
                "invalid energy":0,
                "invalid time":0}
