@@ -1,5 +1,7 @@
 # EV Charging Station Simulator
 
+[![tests](https://github.com/qifanzhang2/ev-charging-station-simulator/actions/workflows/tests.yml/badge.svg)](https://github.com/qifanzhang2/ev-charging-station-simulator/actions/workflows/tests.yml)
+
 An event-driven simulator that replays real EV charging sessions from Caltech's [ACN-Data](https://ev.caltech.edu/dataset) to compare how charging stations should split limited grid power.
 
 - **Reproduces** the single-phase benchmark from Caltech's [ACN-Sim paper](https://arxiv.org/abs/2012.02809) on 2,315 real sessions.
@@ -37,7 +39,7 @@ Pluggable allocation policies (Strategy pattern) share one interface, `allocate(
 ## Run it
 
 ```bash
-pip install pytest matplotlib requests
+pip install -r requirements.txt
 python -m scripts.download_acn       # needs an ACN-Data API token in scripts/secrets_local.py (gitignored)
 python -m scripts.run_experiment     # 14 months x 4 policies x 19 capacities, about 2 minutes
 python -m scripts.plot_results --month 2018-09
@@ -46,3 +48,27 @@ pytest
 ```
 
 Register for a token at [ev.caltech.edu](https://ev.caltech.edu/dataset). Run commands from the project root.
+
+### With Docker
+
+The image pins Python 3.11 and the dependencies, so results do not depend on the local setup. Download the data on the host first (the token file and `data/` are excluded from the image), then mount the folders the scripts read from and write to.
+
+```bash
+docker build -t ev-sim .
+docker run --rm ev-sim                                   # runs the test suite
+
+docker run --rm \
+  -v "$PWD/data:/app/data" \
+  -v "$PWD/results:/app/results" \
+  ev-sim python -m scripts.run_experiment                # writes results/ on the host
+
+docker run --rm \
+  -v "$PWD/results:/app/results" \
+  -v "$PWD/figures:/app/figures" \
+  ev-sim python -m scripts.summarize_monthly --split 2018-11 \
+  --before-label "Free charging" --after-label "Paid charging"   # writes figures/ on the host
+```
+
+### Continuous integration
+
+Every push runs the test suite on Python 3.10, 3.11, and 3.12, and builds the Docker image and runs the tests inside it, using GitHub Actions.

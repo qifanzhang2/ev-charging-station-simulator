@@ -19,6 +19,9 @@ scripts/
 ├── plot_results.py       Single-month policy comparison
 └── summarize_monthly.py  Cross-month gains, capacity-needed table, monthly figure
 tests/
+Dockerfile                Python 3.11 image with dependencies; runs the tests by default
+.github/workflows/tests.yml  CI: tests on Python 3.10-3.12, plus Docker build and tests
+requirements.txt          Third-party dependencies (matplotlib, pytest, requests)
 ```
 
 Every policy implements `allocate(requests, capacity_kw, now) -> {port_id: kW}`. A policy only computes; the manager applies the result.
@@ -36,6 +39,8 @@ EDF and LLF share a `PriorityGreedyPolicy` base class that implements the greedy
 ## Key Design Decisions
 
 **Completion is an internal event.** Arrivals and departures come from the data; the moment a car meets its demand is computed by the manager. The simulator advances to whichever comes first, so freed power is reallocated immediately. Without this, in a two-car test the second car would have received 50 kWh instead of the correct 90 kWh.
+
+**Reproducible environment.** The Dockerfile copies `requirements.txt` and installs dependencies before copying the code, so a code-only change reuses the cached dependency layer and rebuilds in seconds. The token file and `data/` are excluded via `.dockerignore`; data and results are mounted at run time instead. CI builds the image on every push, so the environment others use is always one that has passed the tests.
 
 **Settle before changing state.** Every event validates its inputs, advances time using the old allocation, changes state, then reallocates. Otherwise a new arrival would retroactively apply new, lower power to earlier charging.
 
@@ -61,7 +66,7 @@ EDF and LLF share a `PriorityGreedyPolicy` base class that implements the greedy
 pytest
 ```
 
-The suite covers billing (rate boundaries at 06:00 and 22:00, idle fees, VIP and fast-charge pricing), event ordering (settling before plug-ins and grid changes, no double billing), each allocation policy in isolation, simulator behavior (power released on completion, unplug before plug-in on the same port), and the data loader (GMT-to-local conversion and skipping invalid records, using small temporary files instead of the real dataset).
+The suite covers billing (rate boundaries at 06:00 and 22:00, idle fees, VIP and fast-charge pricing), event ordering (settling before plug-ins and grid changes, no double billing), each allocation policy in isolation, simulator behavior (power released on completion, unplug before plug-in on the same port), and the data loader (GMT-to-local conversion and skipping invalid records, using small temporary files instead of the real dataset). GitHub Actions runs the suite on Python 3.10, 3.11, and 3.12, and again inside the Docker image, on every push.
 
 ## Limitations and Next Steps
 
